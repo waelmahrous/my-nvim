@@ -42,6 +42,7 @@ return {
             },
         },
     },
+
     {
         "theHamsta/nvim-dap-virtual-text",
         dependencies = { "mfussenegger/nvim-dap" },
@@ -55,9 +56,8 @@ return {
             "mfussenegger/nvim-dap",
         },
         opts = {
-            handlers = {}, -- Important so auto-install works
+            handlers = {},
             ensure_installed = {
-                -- Useful general adapters; cortex-debug installed via this or VS Code
                 "codelldb",
                 "bash",
                 "python",
@@ -71,7 +71,6 @@ return {
         "jedrzejboczar/nvim-dap-cortex-debug",
         dependencies = { "mfussenegger/nvim-dap", "rcarriga/nvim-dap-ui" },
         config = function()
-            -- Setup cortex-debug
             require("dap-cortex-debug").setup {
                 dapui_rtt = true,
                 node_path = "node",
@@ -80,112 +79,184 @@ return {
             local dap = require "dap"
             local cortex = require "dap-cortex-debug"
 
-            -- Debug configs
+            -- =========================
+            -- DAP CONFIG (ATTACH-ONLY)
+            -- =========================
             dap.configurations.c = {
                 cortex.jlink_config {
-                    name = "Cortex-M (J-Link)",
+                    name = "RW612 Attach (no flash)",
                     cwd = "${workspaceFolder}",
                     executable = "${workspaceFolder}/build/application.elf",
                     device = "RW612",
                     interface = "swd",
                     gdbPath = "/opt/arm-gcc/bin/arm-none-eabi-gdb",
-                    toolchainPath = "/usr/bin",
-                    toolchainPrefix = "arm-none-eabi",
-                    -- make first launch stop at main
-                    resetAfterLoad = true, -- ensures a clean start
-                    preLaunchCommands = { -- be halted before symbols and bp setup
-                        "monitor reset halt",
+
+                    -- No flashing in DAP
+                    resetAfterLoad = false,
+
+                    -- Attach behavior:
+                    -- Use "monitor halt" if you want to stop the target without resetting.
+                    -- Use "monitor reset halt" if you want a deterministic restart each time.
+                    preLaunchCommands = {
+                        "monitor halt",
                     },
-                    postLaunchCommands = { -- fallback if runToMain is flaky
-                        "tbreak main",
-                        "continue",
+
+                    postLaunchCommands = {
+                        -- Do not auto-continue unless you want it:
+                        -- "continue",
+                    },
+
+                    rttConfig = {
+                        enabled = true,
+                        address = "auto",
+                        searchRanges = {
+                            { start = "0x20080000", size = "0x20000" },
+                        },
                     },
                 },
             }
             dap.configurations.cpp = dap.configurations.c
 
-            -- dap-ui open/close
+            -- =========================
+            -- DAP-UI: MANUAL ONLY
+            -- =========================
             local dapui = require "dapui"
-            dap.listeners.after.event_initialized["dapui_config"] = function() dapui.open() end
+            dap.listeners.after.event_initialized["dapui_config"] = nil
             dap.listeners.before.event_terminated["dapui_config"] = function() dapui.close() end
             dap.listeners.before.event_exited["dapui_config"] = function() dapui.close() end
 
-            -- Build-then-continue (only for a fresh session)
-            local orig_continue = dap.continue
+            -- =========================
+            -- BUILD + FLASH + ATTACH
+            -- =========================
             local building = false
+            local flashing = false
+            local orig_continue = dap.continue
 
-            local function build_and_continue()
+            local function notify_lines(prefix, hl, data)
+                if not data then return end
+                local lines = {}
+                for _, line in ipairs(data) do
+                    if line and line ~= "" then table.insert(lines, line) end
+                end
+                if #lines == 0 then return end
+
+                vim.schedule(function()
+                    local msg = table.concat(lines, "\n"):gsub("'", "''")
+                    vim.cmd(("echohl %s | echomsg '%s%s' | echohl None"):format(hl, prefix, msg))
+                end)
+            end
+
+            local function do_flash(on_done)
+                if flashing then
+                    vim.notify("Flash already in progress", vim.log.levels.WARN)
+                    return
+                end
+                flashing = true
+                vim.notify("Flashing via JLinkExe script...", vim.log.levels.INFO)
+
+                -- Adjust these if needed:
+                local jlink_cmd = {
+                    "JLinkExe",
+                    "-device",
+                    "RW612",
+                    "-if",
+                    "SWD",
+                    "-speed",
+                    "4000",
+                    "-autoconnect",
+                    "1",
+                    "-CommandFile",
+                    "test.jlink",
+                }
+
+                vim.fn.jobstart(jlink_cmd, {
+                    stdout_buffered = true,
+                    stderr_buffered = true,
+                    cwd = vim.fn.getcwd(),
+                    on_stdout = function(_, data) notify_lines("[JLink] ", "None", data) end,
+                    on_stderr = function(_, data) notify_lines("[JLink] ", "WarningMsg", data) end,
+                    on_exit = function(_, code)
+                        flashing = false
+                        if code == 0 then
+                            vim.schedule(function()
+                                vim.notify("Flash OK.", vim.log.levels.INFO)
+                                if on_done then on_done(true) end
+                            end)
+                        else
+                            vim.schedule(function()
+                                vim.notify("Flash failed. Exit code " .. code, vim.log.levels.ERROR)
+                                if on_done then on_done(false) end
+                            end)
+                        end
+                    end,
+                })
+            end
+
+            local function do_build(on_done)
                 if building then
                     vim.notify("Build already in progress", vim.log.levels.WARN)
                     return
                 end
                 building = true
-                vim.notify("Building & Flashing!", vim.log.levels.INFO)
+                vim.notify("Building (west)...", vim.log.levels.INFO)
 
-                vim.fn.jobstart(
-                    { "sh", "-c", "west build application -b iris_evk -p always --config debug; west flash -r jlink" },
-                    {
-                        stdout_buffered = true,
-                        stderr_buffered = true,
-                        cwd = vim.fn.getcwd(),
-                        on_stdout = function(_, data)
-                            if data then
-                                vim.schedule(
-                                    function()
-                                        vim.cmd(
-                                            "echohl None | echomsg '"
-                                                .. table.concat(data, "\\n"):gsub("'", "''")
-                                                .. "'"
-                                        )
-                                    end
-                                )
-                            end
-                        end,
-                        on_stderr = function(_, data)
-                            if data then
-                                vim.schedule(
-                                    function()
-                                        vim.cmd(
-                                            "echohl WarningMsg | echomsg '"
-                                                .. table.concat(data, "\\n"):gsub("'", "''")
-                                                .. "'"
-                                        )
-                                    end
-                                )
-                            end
-                        end,
-                        on_exit = function(_, code)
-                            building = false
-                            if code == 0 then
-                                vim.schedule(function()
-                                    vim.notify("Build OK. Starting debug.", vim.log.levels.INFO)
-                                    orig_continue()
-                                end)
-                            else
-                                vim.schedule(
-                                    function()
-                                        vim.notify(
-                                            "Build failed. Not starting debug. Exit code " .. code,
-                                            vim.log.levels.ERROR
-                                        )
-                                    end
-                                )
-                            end
-                        end,
-                    }
-                )
+                vim.fn.jobstart({
+                    "sh",
+                    "-c",
+                    "west build application -b lifeline7_ep1 --toolchain armgcc --config debug --pristine",
+                }, {
+                    stdout_buffered = true,
+                    stderr_buffered = true,
+                    cwd = vim.fn.getcwd(),
+                    on_stdout = function(_, data) notify_lines("[Build] ", "None", data) end,
+                    on_stderr = function(_, data) notify_lines("[Build] ", "WarningMsg", data) end,
+                    on_exit = function(_, code)
+                        building = false
+                        if code == 0 then
+                            vim.schedule(function()
+                                vim.notify("Build OK.", vim.log.levels.INFO)
+                                if on_done then on_done(true) end
+                            end)
+                        else
+                            vim.schedule(function()
+                                vim.notify("Build failed. Exit code " .. code, vim.log.levels.ERROR)
+                                if on_done then on_done(false) end
+                            end)
+                        end
+                    end,
+                })
             end
 
+            local function build_flash_and_continue()
+                do_build(function(build_ok)
+                    if not build_ok then return end
+                    do_flash(function(flash_ok)
+                        if not flash_ok then return end
+                        vim.schedule(function()
+                            vim.notify("Starting DAP attach...", vim.log.levels.INFO)
+                            -- This will prompt you to select a configuration if multiple exist.
+                            orig_continue()
+                        end)
+                    end)
+                end)
+            end
+
+            -- Override continue:
+            --  - If no session: Build + Flash + start DAP (prompt config if needed)
+            --  - If session exists: normal continue
             dap.continue = function(...)
                 if dap.session() == nil then
-                    build_and_continue()
+                    build_flash_and_continue()
                 else
                     orig_continue(...)
                 end
             end
 
-            -- Optional: explicit command if you want both behaviors
-            -- vim.api.nvim_create_user_command("DapBuildContinue", build_and_continue, {})
+            -- Optional explicit command (same as pressing <leader>dc with no session)
+            vim.api.nvim_create_user_command("DapBuildFlashContinue", build_flash_and_continue, {})
+
+            -- Optional explicit flash-only command (for manual workflows)
+            vim.api.nvim_create_user_command("FlashRW612", function() do_flash() end, {})
         end,
     },
 }
