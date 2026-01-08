@@ -91,19 +91,14 @@ return {
                     interface = "swd",
                     gdbPath = "/opt/arm-gcc/bin/arm-none-eabi-gdb",
 
-                    -- No flashing in DAP
                     resetAfterLoad = false,
 
-                    -- Attach behavior:
-                    -- Use "monitor halt" if you want to stop the target without resetting.
-                    -- Use "monitor reset halt" if you want a deterministic restart each time.
                     preLaunchCommands = {
                         "monitor halt",
                     },
 
                     postLaunchCommands = {
-                        -- Do not auto-continue unless you want it:
-                        -- "continue",
+                        "continue",
                     },
 
                     rttConfig = {
@@ -133,17 +128,15 @@ return {
             local orig_continue = dap.continue
 
             local function notify_lines(prefix, hl, data)
-                if not data then return end
-                local lines = {}
-                for _, line in ipairs(data) do
-                    if line and line ~= "" then table.insert(lines, line) end
-                end
-                if #lines == 0 then return end
-
-                vim.schedule(function()
-                    local msg = table.concat(lines, "\n"):gsub("'", "''")
-                    vim.cmd(("echohl %s | echomsg '%s%s' | echohl None"):format(hl, prefix, msg))
-                end)
+                -- if not data then return end
+                --
+                -- local lines = {}
+                -- for _, line in ipairs(data) do
+                --     if line and line ~= "" then table.insert(lines, prefix .. line) end
+                -- end
+                -- if #lines == 0 then return end
+                --
+                -- vim.schedule(function() vim.api.nvim_echo({ { table.concat(lines, "\n"), hl } }, false, {}) end)
             end
 
             local function do_flash(on_done)
@@ -203,7 +196,7 @@ return {
                 vim.fn.jobstart({
                     "sh",
                     "-c",
-                    "west build application -b lifeline7_ep1 --toolchain armgcc --config debug --pristine",
+                    "west build application -b lifeline7_ep1 --toolchain armgcc --config debug",
                 }, {
                     stdout_buffered = true,
                     stderr_buffered = true,
