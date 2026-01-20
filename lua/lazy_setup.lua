@@ -12,7 +12,13 @@ require("lazy").setup({
         },
     },
     { import = "community" },
-    { import = "plugins" },
+    { import = "plugins.core" },
+    { import = "plugins.debug" },
+    { import = "plugins.editor" },
+    { import = "plugins.git" },
+    { import = "plugins.lsp" },
+    { import = "plugins.tools" },
+    { import = "plugins.ui" },
 } --[[@as LazySpec]], {
     -- Configure any other `lazy.nvim` configuration options here
     install = { colorscheme = { "astrotheme", "habamax" } },
