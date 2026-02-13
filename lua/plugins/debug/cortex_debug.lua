@@ -24,6 +24,11 @@ return {
                 function() require("dap").terminate() end,
                 desc = "DAP: Terminate",
             },
+            {
+                "<leader>dr",
+                "<cmd>DapRestart<cr>",
+                desc = "DAP: Restart (remote reset + attach)",
+            },
         },
     },
 
@@ -241,22 +246,75 @@ return {
                 })
             end
 
+            local function do_remote_reset(on_done)
+                vim.notify("Running remote flash_and_run.sh via SSH...", vim.log.levels.INFO)
+                vim.fn.jobstart({
+                    "ssh",
+                    "-p", "2222",
+                    "wam@10.135.53.205",
+                    "flash_and_run.sh x reboot E20",
+                }, {
+                    stdout_buffered = true,
+                    stderr_buffered = true,
+                    on_stdout = function(_, data) notify_lines("[SSH] ", "None", data) end,
+                    on_stderr = function(_, data) notify_lines("[SSH] ", "WarningMsg", data) end,
+                    on_exit = function(_, code)
+                        if code == 0 then
+                            vim.schedule(function()
+                                vim.notify("Remote reset OK.", vim.log.levels.INFO)
+                                if on_done then on_done(true) end
+                            end)
+                        else
+                            vim.schedule(function()
+                                vim.notify("Remote reset failed. Exit code " .. code, vim.log.levels.ERROR)
+                                if on_done then on_done(false) end
+                            end)
+                        end
+                    end,
+                })
+            end
+
+            local function auto_attach()
+                local configs = dap.configurations.c or {}
+                for _, cfg in ipairs(configs) do
+                    if cfg.name == "RW612 Attach (no flash)" then
+                        vim.notify("Auto-attaching: RW612 Attach (no flash)", vim.log.levels.INFO)
+                        dap.run(cfg)
+                        return
+                    end
+                end
+                vim.notify("Config 'RW612 Attach (no flash)' not found!", vim.log.levels.ERROR)
+            end
+
             local function build_flash_and_continue()
                 do_build(function(build_ok)
                     if not build_ok then return end
                     do_flash(function(flash_ok)
                         if not flash_ok then return end
-                        vim.schedule(function()
-                            vim.notify("Starting DAP attach...", vim.log.levels.INFO)
-                            -- This will prompt you to select a configuration if multiple exist.
-                            orig_continue()
+                        do_remote_reset(function(reset_ok)
+                            if not reset_ok then return end
+                            vim.schedule(function()
+                                vim.notify("Waiting 2s before attaching...", vim.log.levels.INFO)
+                                vim.defer_fn(auto_attach, 2000)
+                            end)
                         end)
                     end)
                 end)
             end
 
+            local function restart_debug()
+                if dap.session() then dap.terminate() end
+                do_remote_reset(function(reset_ok)
+                    if not reset_ok then return end
+                    vim.schedule(function()
+                        vim.notify("Waiting 2s before attaching...", vim.log.levels.INFO)
+                        vim.defer_fn(auto_attach, 2000)
+                    end)
+                end)
+            end
+
             -- Override continue:
-            --  - If no session: Build + Flash + start DAP (prompt config if needed)
+            --  - If no session: Build + Flash + remote reset + auto-attach
             --  - If session exists: normal continue
             dap.continue = function(...)
                 if dap.session() == nil then
@@ -266,10 +324,9 @@ return {
                 end
             end
 
-            -- Optional explicit command (same as pressing <leader>dc with no session)
+            -- Explicit commands
             vim.api.nvim_create_user_command("DapBuildFlashContinue", build_flash_and_continue, {})
-
-            -- Optional explicit flash-only command (for manual workflows)
+            vim.api.nvim_create_user_command("DapRestart", restart_debug, {})
             vim.api.nvim_create_user_command("FlashRW612", function() do_flash() end, {})
         end,
     },
