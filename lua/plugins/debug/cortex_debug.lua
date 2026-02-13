@@ -79,10 +79,20 @@ return {
             local dap = require "dap"
             local cortex = require "dap-cortex-debug"
 
+            local function load_rtt_ranges()
+                local path = (vim and vim.fn and vim.fn.getcwd() or ".") .. "/rtt_ranges.lua"
+                local ok, ranges = pcall(dofile, path)
+                if ok and type(ranges) == "table" then
+                    vim.notify("Found ranges.", vim.log.levels.INFO)
+                    return ranges
+                end
+            end
+
             -- =========================
-            -- DAP CONFIG (ATTACH-ONLY)
+            -- DAP CONFIGS
             -- =========================
             dap.configurations.c = {
+                -- Original attach config
                 cortex.jlink_config {
                     name = "RW612 Attach (no flash)",
                     cwd = "${workspaceFolder}",
@@ -90,23 +100,34 @@ return {
                     device = "RW612",
                     interface = "swd",
                     gdbPath = "/opt/arm-gcc/bin/arm-none-eabi-gdb",
-
+                    runToEntryPoint = "main",
                     resetAfterLoad = false,
-
                     preLaunchCommands = {
                         "monitor halt",
                     },
-
                     postLaunchCommands = {
                         "continue",
                     },
-
                     rttConfig = {
                         enabled = true,
                         address = "auto",
-                        searchRanges = {
-                            { start = "0x20080000", size = "0x20000" },
-                        },
+                        searchRanges = function() return load_rtt_ranges() end,
+                    },
+                },
+                -- New launch config (matches VSCode)
+                cortex.jlink_config {
+                    name = "RW612 Launch (VSCode style)",
+                    request = "launch",
+                    cwd = "${workspaceFolder}",
+                    executable = "${workspaceFolder}/build/application.elf",
+                    device = "Cortex-M33",
+                    servertype = "jlink",
+                    gdbPath = "/opt/arm-gcc/bin/arm-none-eabi-gdb",
+                    runToEntryPoint = "main",
+                    rttConfig = {
+                        enabled = true,
+                        address = "auto",
+                        searchRanges = function() return load_rtt_ranges() end,
                     },
                 },
             }
@@ -159,7 +180,7 @@ return {
                     "-autoconnect",
                     "1",
                     "-CommandFile",
-                    "test.jlink",
+                    "flash_images.jlink",
                 }
 
                 vim.fn.jobstart(jlink_cmd, {
@@ -196,7 +217,7 @@ return {
                 vim.fn.jobstart({
                     "sh",
                     "-c",
-                    "west build application -b lifeline7_ep1 --toolchain armgcc --config debug",
+                    "west build application -b lifeline7_ep1 --config debug",
                 }, {
                     stdout_buffered = true,
                     stderr_buffered = true,
