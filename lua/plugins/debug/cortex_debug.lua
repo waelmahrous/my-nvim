@@ -27,7 +27,12 @@ return {
             {
                 "<leader>dr",
                 "<cmd>DapRestart<cr>",
-                desc = "DAP: Restart (remote reset + attach)",
+                desc = "DAP: Restart (remote reboot + attach)",
+            },
+            {
+                "<leader>dR",
+                "<cmd>DapHardReset<cr>",
+                desc = "DAP: Hard Reset (remote reset)",
             },
         },
     },
@@ -175,17 +180,10 @@ return {
 
                 -- Adjust these if needed:
                 local jlink_cmd = {
-                    "JLinkExe",
-                    "-device",
-                    "RW612",
-                    "-if",
-                    "SWD",
-                    "-speed",
-                    "4000",
-                    "-autoconnect",
-                    "1",
-                    "-CommandFile",
-                    "flash_images.jlink",
+                    "west",
+                    "flash",
+                    "-r",
+                    "jlink",
                 }
 
                 vim.fn.jobstart(jlink_cmd, {
@@ -247,12 +245,42 @@ return {
             end
 
             local function do_remote_reset(on_done)
-                vim.notify("Running remote flash_and_run.sh via SSH...", vim.log.levels.INFO)
+                vim.notify("Running remote flash_and_run.sh via SSH (reboot)...", vim.log.levels.INFO)
                 vim.fn.jobstart({
                     "ssh",
-                    "-p", "2222",
+                    "-p",
+                    "2222",
                     "wam@10.135.53.205",
                     "flash_and_run.sh x reboot E20",
+                }, {
+                    stdout_buffered = true,
+                    stderr_buffered = true,
+                    on_stdout = function(_, data) notify_lines("[SSH] ", "None", data) end,
+                    on_stderr = function(_, data) notify_lines("[SSH] ", "WarningMsg", data) end,
+                    on_exit = function(_, code)
+                        if code == 0 then
+                            vim.schedule(function()
+                                vim.notify("Remote reboot OK.", vim.log.levels.INFO)
+                                if on_done then on_done(true) end
+                            end)
+                        else
+                            vim.schedule(function()
+                                vim.notify("Remote reboot failed. Exit code " .. code, vim.log.levels.ERROR)
+                                if on_done then on_done(false) end
+                            end)
+                        end
+                    end,
+                })
+            end
+
+            local function do_remote_hard_reset(on_done)
+                vim.notify("Running remote flash_and_run.sh via SSH (reset)...", vim.log.levels.INFO)
+                vim.fn.jobstart({
+                    "ssh",
+                    "-p",
+                    "2222",
+                    "wam@10.135.53.205",
+                    "flash_and_run.sh x reset E20",
                 }, {
                     stdout_buffered = true,
                     stderr_buffered = true,
@@ -328,6 +356,7 @@ return {
             vim.api.nvim_create_user_command("DapBuildFlashContinue", build_flash_and_continue, {})
             vim.api.nvim_create_user_command("DapRestart", restart_debug, {})
             vim.api.nvim_create_user_command("FlashRW612", function() do_flash() end, {})
+            vim.api.nvim_create_user_command("DapHardReset", function() do_remote_hard_reset() end, {})
         end,
     },
 }
