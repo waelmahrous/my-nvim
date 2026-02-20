@@ -16,8 +16,8 @@ return {
             },
             {
                 "<leader>dC",
-                function() require("dap").run_to_cursor() end,
-                desc = "DAP: Run to Cursor",
+                "<cmd>DapBuildRebootFlashReboot<cr>",
+                desc = "DAP: Build → Reboot → Flash → Reboot",
             },
             {
                 "<leader>dT",
@@ -333,10 +333,34 @@ return {
             local function restart_debug()
                 if dap.session() then dap.terminate() end
                 do_remote_reset(function(reset_ok)
-                    if not reset_ok then return end
+                    -- if not reset_ok then return end
                     vim.schedule(function()
                         vim.notify("Waiting 2s before attaching...", vim.log.levels.INFO)
                         vim.defer_fn(auto_attach, 2000)
+                    end)
+                end)
+            end
+
+            local function build_reboot_flash_reboot()
+                do_build(function(build_ok)
+                    if not build_ok then return end
+                    do_remote_reset(function(reset_ok)
+                        if not reset_ok then return end
+                        vim.schedule(function()
+                            vim.notify("Waiting 2s before flashing...", vim.log.levels.INFO)
+                            vim.defer_fn(function()
+                                do_flash(function(flash_ok)
+                                    if not flash_ok then return end
+                                    do_remote_reset(function(reset2_ok)
+                                        if not reset2_ok then return end
+                                        vim.schedule(function()
+                                            vim.notify("Waiting 2s before attaching...", vim.log.levels.INFO)
+                                            vim.defer_fn(auto_attach, 2000)
+                                        end)
+                                    end)
+                                end)
+                            end, 2000)
+                        end)
                     end)
                 end)
             end
@@ -357,6 +381,7 @@ return {
             vim.api.nvim_create_user_command("DapRestart", restart_debug, {})
             vim.api.nvim_create_user_command("FlashRW612", function() do_flash() end, {})
             vim.api.nvim_create_user_command("DapHardReset", function() do_remote_hard_reset() end, {})
+            vim.api.nvim_create_user_command("DapBuildRebootFlashReboot", build_reboot_flash_reboot, {})
         end,
     },
 }
