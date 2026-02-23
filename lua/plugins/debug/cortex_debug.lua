@@ -176,7 +176,7 @@ return {
                     return
                 end
                 flashing = true
-                vim.notify("Flashing via JLinkExe script...", vim.log.levels.INFO)
+                vim.notify("Flashing...", vim.log.levels.INFO)
 
                 -- Adjust these if needed:
                 local jlink_cmd = {
