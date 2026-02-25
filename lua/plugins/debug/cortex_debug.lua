@@ -158,16 +158,92 @@ return {
             local flashing = false
             local orig_continue = dap.continue
 
-            local function notify_lines(prefix, hl, data)
-                -- if not data then return end
-                --
-                -- local lines = {}
-                -- for _, line in ipairs(data) do
-                --     if line and line ~= "" then table.insert(lines, prefix .. line) end
-                -- end
-                -- if #lines == 0 then return end
-                --
-                -- vim.schedule(function() vim.api.nvim_echo({ { table.concat(lines, "\n"), hl } }, false, {}) end)
+            local function notify_lines(_, _, _) end
+
+            -- Pulsing progress bar floating window for flash operations
+            local flash_progress = {
+                buf = nil,
+                win = nil,
+                timer = nil,
+                phase = "Starting...",
+                bar_width = 40,
+                pulse_pos = 0,
+                pulse_dir = 1,
+                pulse_size = 6,
+            }
+
+            local function progress_render()
+                local fp = flash_progress
+                if not fp.buf or not vim.api.nvim_buf_is_valid(fp.buf) then return end
+                if not fp.win or not vim.api.nvim_win_is_valid(fp.win) then return end
+
+                local bar = {}
+                for i = 1, fp.bar_width do
+                    if i >= fp.pulse_pos and i < fp.pulse_pos + fp.pulse_size then
+                        table.insert(bar, "█")
+                    else
+                        table.insert(bar, "░")
+                    end
+                end
+
+                vim.api.nvim_buf_set_lines(fp.buf, 0, -1, false, {
+                    "  " .. (fp.phase or ""),
+                    "",
+                    "  " .. table.concat(bar),
+                })
+            end
+
+            local function progress_open(title)
+                local fp = flash_progress
+                local buf = vim.api.nvim_create_buf(false, true)
+                vim.bo[buf].bufhidden = "wipe"
+                local width = fp.bar_width + 10
+                local height = 4
+                local win = vim.api.nvim_open_win(buf, false, {
+                    relative = "editor",
+                    width = width,
+                    height = height,
+                    row = math.floor((vim.o.lines - height) / 2),
+                    col = math.floor((vim.o.columns - width) / 2),
+                    style = "minimal",
+                    border = "rounded",
+                    title = " " .. (title or "Flashing") .. " ",
+                    title_pos = "center",
+                })
+                vim.api.nvim_set_option_value("winhl", "Normal:Normal,FloatBorder:FloatBorder", { win = win })
+                fp.buf = buf
+                fp.win = win
+                fp.pulse_pos = 1
+                fp.pulse_dir = 1
+                fp.phase = "Starting..."
+
+                -- Animate the pulse every 80ms
+                fp.timer = vim.uv.new_timer()
+                fp.timer:start(0, 80, vim.schedule_wrap(function()
+                    fp.pulse_pos = fp.pulse_pos + fp.pulse_dir
+                    if fp.pulse_pos + fp.pulse_size > fp.bar_width then
+                        fp.pulse_dir = -1
+                    elseif fp.pulse_pos <= 1 then
+                        fp.pulse_dir = 1
+                    end
+                    progress_render()
+                end))
+            end
+
+            local function progress_set_phase(phase)
+                flash_progress.phase = phase
+            end
+
+            local function progress_close()
+                local fp = flash_progress
+                if fp.timer then
+                    fp.timer:stop()
+                    fp.timer:close()
+                    fp.timer = nil
+                end
+                if fp.win and vim.api.nvim_win_is_valid(fp.win) then vim.api.nvim_win_close(fp.win, true) end
+                fp.buf = nil
+                fp.win = nil
             end
 
             local function do_flash(on_done)
@@ -176,35 +252,67 @@ return {
                     return
                 end
                 flashing = true
-                vim.notify("Flashing...", vim.log.levels.INFO)
+                progress_open("Flashing RW612")
 
-                -- Adjust these if needed:
                 local jlink_cmd = {
-                    "west",
-                    "flash",
-                    "-r",
-                    "jlink",
+                    "JLinkExe",
+                    "-device",
+                    "RW612",
+                    "-if",
+                    "SWD",
+                    "-speed",
+                    "4000",
+                    "-autoconnect",
+                    "1",
+                    "-CommandFile",
+                    "flash_images.jlink",
                 }
 
                 vim.fn.jobstart(jlink_cmd, {
-                    stdout_buffered = true,
-                    stderr_buffered = true,
+                    stdout_buffered = false,
+                    stderr_buffered = false,
                     cwd = vim.fn.getcwd(),
-                    on_stdout = function(_, data) notify_lines("[JLink] ", "None", data) end,
-                    on_stderr = function(_, data) notify_lines("[JLink] ", "WarningMsg", data) end,
+                    on_stdout = function(_, data)
+                        if not data then return end
+                        for _, line in ipairs(data) do
+                            if line and line ~= "" then
+                                local fname = line:match("Downloading file %[(.-)%]")
+                                if fname then
+                                    local short = fname:match("[^/]+$") or fname
+                                    vim.schedule(function() progress_set_phase("Flashing: " .. short) end)
+                                end
+                                if line:match("Skipped") then
+                                    vim.schedule(function() progress_set_phase("Skipped (contents match)") end)
+                                end
+                                if line:match("Erasing") then
+                                    vim.schedule(function() progress_set_phase("Erasing...") end)
+                                end
+                                if line:match("Programming") then
+                                    vim.schedule(function() progress_set_phase("Programming...") end)
+                                end
+                                if line:match("Verifying") then
+                                    vim.schedule(function() progress_set_phase("Verifying...") end)
+                                end
+                            end
+                        end
+                    end,
+                    on_stderr = function(_, _) end,
                     on_exit = function(_, code)
                         flashing = false
-                        if code == 0 then
-                            vim.schedule(function()
-                                vim.notify("Flash OK.", vim.log.levels.INFO)
-                                if on_done then on_done(true) end
-                            end)
-                        else
-                            vim.schedule(function()
+                        vim.schedule(function()
+                            if code == 0 then
+                                progress_set_phase("Flash complete!")
+                                vim.defer_fn(function()
+                                    progress_close()
+                                    vim.notify("Flash OK.", vim.log.levels.INFO)
+                                    if on_done then on_done(true) end
+                                end, 1000)
+                            else
+                                progress_close()
                                 vim.notify("Flash failed. Exit code " .. code, vim.log.levels.ERROR)
                                 if on_done then on_done(false) end
-                            end)
-                        end
+                            end
+                        end)
                     end,
                 })
             end
@@ -218,9 +326,13 @@ return {
                 vim.notify("Building (west)...", vim.log.levels.INFO)
 
                 vim.fn.jobstart({
-                    "sh",
-                    "-c",
-                    "west build application -b lifeline7_ep1 --config debug",
+                    "west",
+                    "build",
+                    "application",
+                    "-b",
+                    "lifeline7_ep1",
+                    "--config",
+                    "debug",
                 }, {
                     stdout_buffered = true,
                     stderr_buffered = true,
