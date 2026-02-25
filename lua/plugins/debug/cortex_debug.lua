@@ -317,41 +317,109 @@ return {
                 })
             end
 
+            -- Build progress bar (percentage-based from [N/Total] output)
+            local build_progress = {
+                buf = nil,
+                win = nil,
+                bar_width = 40,
+            }
+
+            local function build_progress_render(phase, pct)
+                local bp = build_progress
+                if not bp.buf or not vim.api.nvim_buf_is_valid(bp.buf) then return end
+                if not bp.win or not vim.api.nvim_win_is_valid(bp.win) then return end
+
+                pct = math.max(0, math.min(100, pct or 0))
+                local filled = math.floor(bp.bar_width * pct / 100)
+                local empty = bp.bar_width - filled
+                local bar = string.rep("█", filled) .. string.rep("░", empty)
+                local pct_str = string.format(" %3d%%", pct)
+
+                vim.api.nvim_buf_set_lines(bp.buf, 0, -1, false, {
+                    "  " .. (phase or ""),
+                    "",
+                    "  " .. bar .. pct_str,
+                })
+            end
+
+            local function build_progress_open()
+                local bp = build_progress
+                local buf = vim.api.nvim_create_buf(false, true)
+                vim.bo[buf].bufhidden = "wipe"
+                local width = bp.bar_width + 16
+                local height = 4
+                local win = vim.api.nvim_open_win(buf, false, {
+                    relative = "editor",
+                    width = width,
+                    height = height,
+                    row = math.floor((vim.o.lines - height) / 2),
+                    col = math.floor((vim.o.columns - width) / 2),
+                    style = "minimal",
+                    border = "rounded",
+                    title = " Building ",
+                    title_pos = "center",
+                })
+                vim.api.nvim_set_option_value("winhl", "Normal:Normal,FloatBorder:FloatBorder", { win = win })
+                bp.buf = buf
+                bp.win = win
+                build_progress_render("Starting...", 0)
+            end
+
+            local function build_progress_close()
+                local bp = build_progress
+                if bp.win and vim.api.nvim_win_is_valid(bp.win) then vim.api.nvim_win_close(bp.win, true) end
+                bp.buf = nil
+                bp.win = nil
+            end
+
             local function do_build(on_done)
                 if building then
                     vim.notify("Build already in progress", vim.log.levels.WARN)
                     return
                 end
                 building = true
-                vim.notify("Building (west)...", vim.log.levels.INFO)
+                build_progress_open()
 
-                vim.fn.jobstart({
-                    "west",
-                    "build",
-                    "application",
-                    "-b",
-                    "lifeline7_ep1",
-                    "--config",
-                    "debug",
-                }, {
-                    stdout_buffered = true,
-                    stderr_buffered = true,
+                vim.fn.jobstart("west build application -b lifeline7_ep1 --config debug", {
+                    stdout_buffered = false,
+                    stderr_buffered = false,
+                    pty = true,
                     cwd = vim.fn.getcwd(),
-                    on_stdout = function(_, data) notify_lines("[Build] ", "None", data) end,
-                    on_stderr = function(_, data) notify_lines("[Build] ", "WarningMsg", data) end,
+                    on_stdout = function(_, data)
+                        if not data then return end
+                        for _, chunk in ipairs(data) do
+                            -- pty output uses \r\n or \r for line breaks
+                            for line in chunk:gmatch("[^\r\n]+") do
+                                local cur, total = line:match("%[(%d+)/(%d+)%]")
+                                if cur and total then
+                                    cur = tonumber(cur)
+                                    total = tonumber(total)
+                                    local pct = math.floor(cur / total * 100)
+                                    local desc = line:match("%[%d+/%d+%]%s+(.-)$") or ""
+                                    if #desc > 40 then desc = desc:sub(1, 37) .. "..." end
+                                    vim.schedule(function()
+                                        build_progress_render(string.format("[%d/%d] %s", cur, total, desc), pct)
+                                    end)
+                                end
+                            end
+                        end
+                    end,
                     on_exit = function(_, code)
                         building = false
-                        if code == 0 then
-                            vim.schedule(function()
-                                vim.notify("Build OK.", vim.log.levels.INFO)
-                                if on_done then on_done(true) end
-                            end)
-                        else
-                            vim.schedule(function()
+                        vim.schedule(function()
+                            if code == 0 then
+                                build_progress_render("Build complete!", 100)
+                                vim.defer_fn(function()
+                                    build_progress_close()
+                                    vim.notify("Build OK.", vim.log.levels.INFO)
+                                    if on_done then on_done(true) end
+                                end, 1000)
+                            else
+                                build_progress_close()
                                 vim.notify("Build failed. Exit code " .. code, vim.log.levels.ERROR)
                                 if on_done then on_done(false) end
-                            end)
-                        end
+                            end
+                        end)
                     end,
                 })
             end
