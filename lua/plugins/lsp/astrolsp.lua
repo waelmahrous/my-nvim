@@ -92,9 +92,14 @@ return {
                             and vim.lsp.semantic_tokens ~= nil
                     end,
                 },
+                ["<Leader>hh"] = {
+                    "<cmd>LspClangdSwitchSourceHeader<cr>",
+                    desc = "Switch between header/source",
+                    cond = function(client) return client.name == "clangd" end,
+                },
                 ["<Leader>lf"] = {
                     function() vim.lsp.buf.format { async = true } end,
-                    desc = "Format buffet",
+                    desc = "Format buffer",
                     cond = "textDocument/formatting",
                 },
             },
