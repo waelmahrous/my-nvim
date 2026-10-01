@@ -33,7 +33,5 @@ vim.opt.guicursor = {
 
 require "lazy_setup"
 require "polish"
-require "move-lines"
 
 require "user.mappings"
-require "user.conflict"

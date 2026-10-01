@@ -1,18 +1,5 @@
 local uname = vim.env.USER or os.getenv "USER" or "user"
 
-vim.keymap.set("n", "<leader>ff", function()
-    require("telescope.builtin").find_files {
-        -- explicitly use ripgrep and tell it to show hidden files and ignore gitignore
-        find_command = {
-            "rg",
-            "--files",
-            "--hidden",
-            "--no-ignore-vcs", -- include files ignored by git
-            "--follow", -- follow symlinks (optional)
-        },
-    }
-end, { desc = "Find files (rg: include gitignored + hidden)" })
-
 ---@type LazySpec
 return {
     {

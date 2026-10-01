@@ -13,7 +13,6 @@ require("lazy").setup({
     },
     { import = "community" },
     { import = "plugins.core" },
-    { import = "plugins.debug" },
     { import = "plugins.editor" },
     { import = "plugins.git" },
     { import = "plugins.lsp" },
